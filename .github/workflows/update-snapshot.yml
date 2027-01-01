@@ -22,13 +22,18 @@ jobs:
       - name: Install dependencies
         run: pip install -r requirements.txt
 
-      - name: Probe sources (temporary)
-        run: timeout 60 python probe.py
-
       - name: Fetch market data and update HTML
         env:
           FRED_API_KEY: ${{ secrets.FRED_API_KEY }}
         run: python update_snapshot.py
+
+      - name: Keep the rendered page from a dry run
+        if: github.ref_name != github.event.repository.default_branch
+        uses: actions/upload-artifact@v4
+        with:
+          name: dry-run-page
+          path: index.html
+          retention-days: 3
 
       # Runs on any other branch are dry runs: fetch and log, but never commit.
       - name: Commit and push if changed

@@ -18,6 +18,7 @@ Countdown here uses the standard aggregation (close vs low[-2] / high[-2]);
 the finer deferral/cancellation nuances are not modelled.
 """
 
+import io
 import re
 import sys
 import time
@@ -35,9 +36,9 @@ HTML_FILE = Path(__file__).parent / "index.html"
 # Wikipedia constituent pages.  (url, minimum plausible row count for the
 # components table — used to pick the right table on the page.)
 INDEX_SOURCES = {
-    "DJIA": ("https://en.wikipedia.org/wiki/Dow_Jones_Industrial_Average", 25),
+    "DJIA": ("https://en.wikipedia.org/wiki/List_of_Dow_Jones_Industrial_Average_companies", 25),
     "SPX":  ("https://en.wikipedia.org/wiki/List_of_S%26P_500_companies", 400),
-    "NDX":  ("https://en.wikipedia.org/wiki/Nasdaq-100", 90),
+    "NDX":  ("https://en.wikipedia.org/wiki/List_of_NASDAQ-100_companies", 90),
 }
 
 # Short badge letters shown next to each ticker.
@@ -61,7 +62,7 @@ def _norm(sym):
 def _members_from_html(html, min_rows):
     """Return the ticker column of the largest Symbol/Ticker table on a page."""
     best = []
-    for table in pd.read_html(html):
+    for table in pd.read_html(io.StringIO(html)):
         col = next((c for c in table.columns
                     if str(c).strip() in ("Symbol", "Ticker", "Ticker symbol")), None)
         if col is None:
@@ -85,11 +86,13 @@ def get_index_members():
                 html = resp.read().decode("utf-8", "replace")
             syms = _members_from_html(html, min_rows)
         except Exception as exc:  # noqa: BLE001
-            print(f"  {key}: fetch/parse failed ({exc})")
+            print(f"  {key}: fetch/parse failed ({str(exc)[:200]})")
         if not syms and key == "DJIA":
             syms = DJIA_FALLBACK
             print(f"  {key}: using hardcoded fallback ({len(syms)} names)")
         print(f"  {key}: {len(syms)} names")
+        if not syms:
+            print(f"::warning::{key}: no constituents found, index not screened")
         for s in syms:
             members.setdefault(s, set()).add(key)
     return members
@@ -270,58 +273,31 @@ def _badges(idx_set):
     return "".join(INDEX_BADGE[k] for k in ("DJIA", "SPX", "NDX") if k in idx_set)
 
 
-def render_list(rows):
-    """rows: list of dict(ticker, badges, kind, px). Countdown first, then A-Z."""
-    if not rows:
-        return '<p class="td-empty">No signals on the latest close.</p>'
-    order = {"C13": 0, "S9": 1}
-    rows = sorted(rows, key=lambda r: (order.get(r["kind"], 9), r["ticker"]))
-    out = []
+# Names shown per list before the rest folds into a "+N more" toggle.
+MAX_SHOWN = 12
+
+
+def render_items(rows):
+    """rows: pre-sorted list of dict(ticker, badges, tag, tag_cls, px).
+
+    Returns the match count followed by one chip per stock.  `tag` is optional.
+    """
+    chips = []
     for r in rows:
-        sig_cls = "td-c13" if r["kind"] == "C13" else "td-s9"
-        out.append(
+        tag = f'<span class="td-sig {r["tag_cls"]}">{r["tag"]}</span>' if r.get("tag") else ""
+        chips.append(
             f'<a class="td-item" href="https://finviz.com/quote.ashx?t={r["ticker"]}" '
             f'target="_blank" rel="noopener noreferrer">'
             f'<span class="td-tkr">{r["ticker"]}</span>'
-            f'<span class="td-idx">{r["badges"]}</span>'
-            f'<span class="td-sig {sig_cls}">{r["kind"]}</span>'
+            f'<span class="td-idx">{r["badges"]}</span>{tag}'
             f'<span class="td-px">{r["px"]}</span></a>'
         )
-    return "\n".join(out)
-
-
-def render_rsi(rows, descending=False, sig_cls="td-rsi", empty="No names on the latest close."):
-    """rows: list of dict(ticker, badges, rsi, px). Sorted by RSI."""
-    if not rows:
-        return f'<p class="td-empty">{empty}</p>'
-    rows = sorted(rows, key=lambda r: r["rsi"], reverse=descending)
-    out = []
-    for r in rows:
-        out.append(
-            f'<a class="td-item" href="https://finviz.com/quote.ashx?t={r["ticker"]}" '
-            f'target="_blank" rel="noopener noreferrer">'
-            f'<span class="td-tkr">{r["ticker"]}</span>'
-            f'<span class="td-idx">{r["badges"]}</span>'
-            f'<span class="td-sig {sig_cls}">RSI {r["rsi"]:.1f}</span>'
-            f'<span class="td-px">{r["px"]}</span></a>'
-        )
-    return "\n".join(out)
-
-
-def render_items(rows, empty):
-    """rows: pre-sorted list of dict(ticker, badges, tag, tag_cls, px)."""
-    if not rows:
-        return f'<p class="td-empty">{empty}</p>'
-    out = []
-    for r in rows:
-        out.append(
-            f'<a class="td-item" href="https://finviz.com/quote.ashx?t={r["ticker"]}" '
-            f'target="_blank" rel="noopener noreferrer">'
-            f'<span class="td-tkr">{r["ticker"]}</span>'
-            f'<span class="td-idx">{r["badges"]}</span>'
-            f'<span class="td-sig {r["tag_cls"]}">{r["tag"]}</span>'
-            f'<span class="td-px">{r["px"]}</span></a>'
-        )
+    if not chips:
+        return '<span class="td-count td-none">none</span>'
+    out = [f'<span class="td-count">{len(chips)}</span>'] + chips[:MAX_SHOWN]
+    if len(chips) > MAX_SHOWN:
+        out += [f'<details class="td-more"><summary>+{len(chips) - MAX_SHOWN} more</summary>'
+                '<div class="td-list">'] + chips[MAX_SHOWN:] + ["</div></details>"]
     return "\n".join(out)
 
 
@@ -349,6 +325,8 @@ def main():
 
     prices = fetch_history(tickers)
     print(f"Got price history for {len(prices)} / {len(tickers)} tickers.")
+    if not prices:
+        sys.exit("No price history — index.html left unchanged.")
 
     bullish, bearish, oversold, overbought = [], [], [], []
     new_highs, new_lows, golden, death, squeeze = [], [], [], [], []
@@ -364,38 +342,38 @@ def main():
 
         sig = td_last_bar_signals(highs, lows, closes)
         if "buy_countdown" in sig:
-            bullish.append({**row, "kind": "C13"})
+            bullish.append({**row, "tag": "C13", "tag_cls": "td-c13", "sort": (0, t)})
         elif "buy_setup" in sig:
-            bullish.append({**row, "kind": "S9"})
+            bullish.append({**row, "tag": "S9", "tag_cls": "td-s9", "sort": (1, t)})
         if "sell_countdown" in sig:
-            bearish.append({**row, "kind": "C13"})
+            bearish.append({**row, "tag": "C13", "tag_cls": "td-c13", "sort": (0, t)})
         elif "sell_setup" in sig:
-            bearish.append({**row, "kind": "S9"})
+            bearish.append({**row, "tag": "S9", "tag_cls": "td-s9", "sort": (1, t)})
 
         r = rsi(closes)
         if r is not None and r < 30:
-            oversold.append({**row, "rsi": r})
+            oversold.append({**row, "tag": f"{r:.1f}", "tag_cls": "td-rsi", "sort": r})
         elif r is not None and r > 70:
-            overbought.append({**row, "rsi": r})
+            overbought.append({**row, "tag": f"{r:.1f}", "tag_cls": "td-rsi-ob", "sort": -r})
 
         hl = hl_break(closes)
         if hl == "high":
-            new_highs.append({**row, "tag": "52W H", "tag_cls": "td-hi", "sort": t})
+            new_highs.append({**row, "sort": t})
         elif hl == "low":
-            new_lows.append({**row, "tag": "52W L", "tag_cls": "td-lo", "sort": t})
+            new_lows.append({**row, "sort": t})
 
         cr = ma_cross(closes)
         if cr:
             kind, days = cr
             ago = "today" if days == 0 else f"{days}d ago"
             if kind == "golden":
-                golden.append({**row, "tag": f"GC · {ago}", "tag_cls": "td-gc", "sort": days})
+                golden.append({**row, "tag": ago, "tag_cls": "td-gc", "sort": days})
             else:
-                death.append({**row, "tag": f"DC · {ago}", "tag_cls": "td-dc", "sort": days})
+                death.append({**row, "tag": ago, "tag_cls": "td-dc", "sort": days})
 
         bw = bb_squeeze(closes)
         if bw is not None:
-            squeeze.append({**row, "tag": f"BW {bw * 100:.1f}%", "tag_cls": "td-sq", "sort": bw})
+            squeeze.append({**row, "tag": f"{bw * 100:.1f}%", "tag_cls": "td-sq", "sort": bw})
 
     print(f"Bullish: {len(bullish)}  |  Bearish: {len(bearish)}  |  "
           f"RSI<30: {len(oversold)}  |  RSI>70: {len(overbought)}  |  "
@@ -404,38 +382,23 @@ def main():
 
     now_zurich = datetime.now(ZoneInfo("Europe/Zurich")).strftime("%d/%m %H:%M")
     dstr = data_date.strftime("%d/%m/%Y") if data_date is not None else "—"
-    stamp = f"close {dstr} · updated {now_zurich} Zurich"
+    # Coverage is on the page so that a failed index list cannot go unnoticed.
+    cover = " · ".join(f"{label} {sum(key in members[t] for t in prices)}"
+                       for key, label in (("DJIA", "Dow"), ("SPX", "S&amp;P"), ("NDX", "Nasdaq")))
+    stamp = (f"{len(prices)} stocks screened ({cover}) · close {dstr} · "
+             f"updated {now_zurich} Zurich")
 
     content = HTML_FILE.read_text()
-    content = replace_marker(content, "TD_BULLISH", "\n" + render_list(bullish) + "\n")
-    content = replace_marker(content, "TD_BEARISH", "\n" + render_list(bearish) + "\n")
-    content = replace_marker(content, "TD_UPDATED", stamp)
-    content = replace_marker(
-        content, "RSI_LIST",
-        "\n" + render_rsi(oversold, empty="No names below RSI 30 on the latest close.") + "\n")
-    content = replace_marker(content, "RSI_UPDATED", stamp)
-    content = replace_marker(
-        content, "RSI_OB_LIST",
-        "\n" + render_rsi(overbought, descending=True, sig_cls="td-rsi-ob",
-                          empty="No names above RSI 70 on the latest close.") + "\n")
-    content = replace_marker(content, "RSI_OB_UPDATED", stamp)
-
-    def by_sort(rows):
-        return sorted(rows, key=lambda r: r["sort"])
-
-    content = replace_marker(content, "HL_HIGH",
-                             "\n" + render_items(by_sort(new_highs), "No new 52-week highs.") + "\n")
-    content = replace_marker(content, "HL_LOW",
-                             "\n" + render_items(by_sort(new_lows), "No new 52-week lows.") + "\n")
-    content = replace_marker(content, "HL_UPDATED", stamp)
-    content = replace_marker(content, "CROSS_GOLDEN",
-                             "\n" + render_items(by_sort(golden), "No recent golden crosses.") + "\n")
-    content = replace_marker(content, "CROSS_DEATH",
-                             "\n" + render_items(by_sort(death), "No recent death crosses.") + "\n")
-    content = replace_marker(content, "CROSS_UPDATED", stamp)
-    content = replace_marker(content, "SQZ_LIST",
-                             "\n" + render_items(by_sort(squeeze), "No Bollinger squeezes.") + "\n")
-    content = replace_marker(content, "SQZ_UPDATED", stamp)
+    content = replace_marker(content, "SCREENS_UPDATED", stamp)
+    for marker, rows in (
+        ("TD_BULLISH", bullish), ("TD_BEARISH", bearish),
+        ("RSI_LIST", oversold), ("RSI_OB_LIST", overbought),
+        ("HL_HIGH", new_highs), ("HL_LOW", new_lows),
+        ("CROSS_GOLDEN", golden), ("CROSS_DEATH", death),
+        ("SQZ_LIST", squeeze),
+    ):
+        rows = sorted(rows, key=lambda r: r["sort"])
+        content = replace_marker(content, marker, "\n" + render_items(rows) + "\n")
     HTML_FILE.write_text(content)
     print(f"Wrote {HTML_FILE}")
 
