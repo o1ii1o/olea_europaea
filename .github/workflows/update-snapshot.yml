@@ -23,7 +23,7 @@ jobs:
         run: pip install -r requirements.txt
 
       - name: Probe sources (temporary)
-        run: python probe.py
+        run: timeout 60 python probe.py
 
       - name: Fetch market data and update HTML
         env:
