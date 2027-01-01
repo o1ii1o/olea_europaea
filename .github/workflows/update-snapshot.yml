@@ -27,7 +27,13 @@ jobs:
           FRED_API_KEY: ${{ secrets.FRED_API_KEY }}
         run: python update_snapshot.py
 
+      # Runs on any other branch are dry runs: fetch and log, but never commit.
+      - name: Show what a dry run would change
+        if: github.ref_name != github.event.repository.default_branch
+        run: git --no-pager diff -U0 index.html
+
       - name: Commit and push if changed
+        if: github.ref_name == github.event.repository.default_branch
         run: |
           git config user.name "github-actions[bot]"
           git config user.email "github-actions[bot]@users.noreply.github.com"
