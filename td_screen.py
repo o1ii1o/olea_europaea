@@ -114,7 +114,7 @@ def _download(chunk, period, attempts=3):
     return None
 
 
-def fetch_history(tickers, period="1y", batch=50):
+def fetch_history(tickers, period="1y", batch=50, retry=True):
     """Return {ticker: (dates, highs, lows, closes)} chronological."""
     out = {}
     for k in range(0, len(tickers), batch):
@@ -125,7 +125,7 @@ def fetch_history(tickers, period="1y", batch=50):
             continue
         for t in chunk:
             try:
-                df = data[t] if len(chunk) > 1 else data
+                df = data[t] if isinstance(data.columns, pd.MultiIndex) else data
                 df = df[["High", "Low", "Close"]].dropna()
                 if len(df) < 20:
                     continue
@@ -137,6 +137,10 @@ def fetch_history(tickers, period="1y", batch=50):
                 )
             except (KeyError, IndexError, TypeError, ValueError):
                 continue
+    missing = [t for t in tickers if t not in out]
+    if missing and retry:  # a bulk download can drop a ticker at random
+        print(f"  retrying {len(missing)} tickers: {' '.join(missing[:20])}")
+        out.update(fetch_history(missing, period, batch, retry=False))
     return out
 
 
