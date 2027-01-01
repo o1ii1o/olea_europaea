@@ -213,6 +213,9 @@ def fetch_yf(instruments):
     for name, ticker in instruments:
         try:
             closes = data["Close"][ticker].dropna()
+            if len(closes) < 2:  # a bulk download can drop a ticker at random
+                closes = yf.Ticker(ticker).history(
+                    period="2y", auto_adjust=False)["Close"].dropna()
             if len(closes) < 2:
                 print(f"  skip {ticker} ({name}): <2 points")
                 continue

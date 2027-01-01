@@ -26,15 +26,11 @@ jobs:
       - name: Run TD Sequential screen and update HTML
         run: python td_screen.py
 
-      - name: Keep the rendered page from a dry run
-        if: github.ref_name != github.event.repository.default_branch
-        uses: actions/upload-artifact@v4
-        with:
-          name: dry-run-page
-          path: index.html
-          retention-days: 3
-
       # Runs on any other branch are dry runs: fetch and log, but never commit.
+      - name: Show what a dry run would change
+        if: github.ref_name != github.event.repository.default_branch
+        run: git --no-pager diff -U0 index.html
+
       - name: Commit and push if changed
         if: github.ref_name == github.event.repository.default_branch
         run: |
